@@ -6,6 +6,7 @@
  *   node test-host.js ping
  *   node test-host.js list
  *   node test-host.js open <aliasOrUsername> [/path]
+ *   node test-host.js login <instanceUrl> [alias]   opens the Salesforce login page, waits for the result
  *   node test-host.js selftest           protocol framing + input validation (no sf calls)
  *
  * Add --wrapper to start the host through host.bat / host.sh (what the browser
@@ -131,6 +132,22 @@ async function selftest() {
     r = await one(message);
     check(`rejects ${JSON.stringify(message)}`, r.ok === false && r.code === 'BAD_INPUT', r);
   }
+  const badLogins = [
+    { action: 'login', instanceUrl: 'http://login.salesforce.com' },
+    { action: 'login', instanceUrl: 'https://evil.example.com' },
+    { action: 'login', instanceUrl: 'https://login.salesforce.com.evil.com' },
+    { action: 'login', instanceUrl: 'https://x.my.salesforce.com/path' },
+    { action: 'login', instanceUrl: 'https://x.my.salesforce.com"&calc' },
+    { action: 'login', instanceUrl: 42 },
+    { action: 'login', instanceUrl: 'https://login.salesforce.com', alias: 'a"&calc' },
+    { action: 'login', instanceUrl: 'https://login.salesforce.com', alias: '--json\n' },
+    { action: 'login', instanceUrl: 'https://login.salesforce.com', alias: 'a%PATH%' },
+    { action: 'login', instanceUrl: 'https://login.salesforce.com', alias: 'x'.repeat(81) },
+  ];
+  for (const message of badLogins) {
+    r = await one(message);
+    check(`rejects ${JSON.stringify(message)}`, r.ok === false && r.code === 'BAD_INPUT', r);
+  }
   r = await one({ action: 'nope' });
   check('unknown action', r.ok === false && /Unknown action/.test(r.error), r);
   r = (await talk([Buffer.concat([Buffer.from([5, 0, 0, 0]), Buffer.from('{bad}')])], 1))[0];
@@ -161,11 +178,29 @@ async function main() {
       process.exitCode = r.ok ? 0 : 1;
       break;
     }
+    case 'login': {
+      const [instanceUrl, alias] = rest;
+      if (!instanceUrl) throw new Error('usage: node test-host.js login <instanceUrl> [alias]');
+      let r = await one({ action: 'login', instanceUrl, alias });
+      console.log(r);
+      if (!r.ok) {
+        process.exitCode = 1;
+        break;
+      }
+      console.log('Waiting for the login to finish (Ctrl+C stops waiting; the login keeps running)...');
+      do {
+        await new Promise((res) => setTimeout(res, 2000));
+        r = await one({ action: 'loginStatus' });
+      } while (r.ok && r.login && r.login.state === 'pending');
+      console.log(r);
+      process.exitCode = r.ok && r.login && r.login.state === 'ok' ? 0 : 1;
+      break;
+    }
     case 'selftest':
       await selftest();
       break;
     default:
-      console.log('usage: node test-host.js ping | list | open <org> [/path] | selftest   [--wrapper]');
+      console.log('usage: node test-host.js ping | list | open <org> [/path] | login <instanceUrl> [alias] | selftest   [--wrapper]');
   }
 }
 

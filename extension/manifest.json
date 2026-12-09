@@ -1,13 +1,31 @@
 {
   "manifest_version": 3,
   "name": "SF Org Opener",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Open your Salesforce CLI-authorized orgs in one click, already logged in.",
   "minimum_chrome_version": "111",
-  "permissions": ["nativeMessaging", "tabs", "storage"],
+  "permissions": [
+    "nativeMessaging",
+    "tabs",
+    "storage"
+  ],
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.my.salesforce.com/*",
+        "https://*.lightning.force.com/*",
+        "https://*.my.salesforce-setup.com/*",
+        "https://*.vf.force.com/*"
+      ],
+      "js": [
+        "favicon.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_popup": "popup.html",
     "default_title": "SF Org Opener",

@@ -35,7 +35,8 @@ const TIMEOUT_MS = 30 * 1000;
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 const LOGIN_STATE_FILE = path.join(__dirname, 'login-status.json');
 const ORG_RE = /^[\w.@+-]+$/;
-const ALIAS_RE = /^[\w.@+-]([\w.@+ -]{0,78}[\w.@+-])?$/; // spaces only inside, like "keith sandbox"
+// Spaces only inside (like "my sandbox"); no leading "-", so it never looks like a flag.
+const ALIAS_RE = /^[\w.@+]([\w.@+ -]{0,78}[\w.@+-])?$/;
 const INSTANCE_URL_RE = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.(salesforce\.com|force\.com|cloudforce\.com|salesforce\.mil)$/i;
 const PATH_RE = /^\/[\w\-\/.?=&%]*$/;
 const ORG_GROUPS = ['nonScratchOrgs', 'sandboxes', 'scratchOrgs', 'devHubs', 'other'];
@@ -220,7 +221,7 @@ async function openOrg(org, urlPath) {
 function startLogin(alias, instanceUrl) {
   alias = typeof alias === 'string' ? alias.trim() : '';
   if (alias && !ALIAS_RE.test(alias)) {
-    return { ok: false, code: 'BAD_INPUT', error: 'Alias may use letters, numbers, spaces and . _ - @ + (up to 80 characters).' };
+    return { ok: false, code: 'BAD_INPUT', error: 'Alias may use letters, numbers, spaces and . _ - @ + (up to 80 characters, not starting with -).' };
   }
   instanceUrl = typeof instanceUrl === 'string' ? instanceUrl.trim().replace(/\/+$/, '') : '';
   if (!INSTANCE_URL_RE.test(instanceUrl)) {
@@ -251,8 +252,9 @@ async function runLoginRunner(jobJson) {
   // Re-check: the runner may be started by hand.
   if (!INSTANCE_URL_RE.test(job.instanceUrl || '') || (job.alias && !ALIAS_RE.test(job.alias))) return;
 
-  const args = ['org', 'login', 'web', '--instance-url', job.instanceUrl, '--browser', 'chrome', '--json'];
-  if (job.alias) args.push('--alias', job.alias);
+  // --flag=value: a value can never be read as a flag of its own.
+  const args = ['org', 'login', 'web', `--instance-url=${job.instanceUrl}`, '--browser=chrome', '--json'];
+  if (job.alias) args.push(`--alias=${job.alias}`);
   const res = await runSf(args, job.alias, {
     timeoutMs: LOGIN_TIMEOUT_MS,
     timeoutError: `Login was not finished within ${LOGIN_TIMEOUT_MS / 60000} minutes.`,

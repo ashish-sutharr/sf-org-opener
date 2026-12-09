@@ -24,12 +24,20 @@ No frameworks, no build step, no npm dependencies.
 ## Features
 
 - Search by alias or username (focused when the popup opens; **Enter** opens the first match, **↑/↓** move between rows)
-- Colored badges: **Production** (red), **Sandbox** (blue), **Scratch** (green), **Dev Ed** (purple, for
-  `*.develop.my.salesforce.com` Developer Edition / Trailhead orgs), and ★ marks your default org
+- A cloud logo and badge colored by org type: **Production** (red), **Sandbox** (orange), **Scratch** (green),
+  **Dev Ed** (purple, for `*.develop.my.salesforce.com` Developer Edition / Trailhead orgs); ★ marks your default org
+- **Colored tab icons**: Salesforce tabs (`*.my.salesforce.com`, `*.lightning.force.com`, Setup and Visualforce
+  domains) get the same colored cloud as their favicon, so a Production tab is easy to tell apart from a Sandbox
+  one. The type is read from the domain name (`.sandbox.`, `.develop.`, `.scratch.`, otherwise Production); the
+  content script (`extension/favicon.js`) only swaps the `<link rel="icon">` and reads nothing else on the page.
+- **+ Add org**: pick Production / Developer, Sandbox or a custom My Domain URL, give an alias, and click **Log in**.
+  The host runs `sf org login web` in the background, which opens the Salesforce login page in Chrome; once you
+  log in and click Allow, the popup shows "Connected" and the org appears in the list. Only one login can wait at
+  a time (sf listens on a fixed local port), it gives up after 10 minutes, and **Cancel** stops it.
 - Pin orgs to the top (synced through `chrome.storage.sync`)
 - **⋮** button or right-click on a row gives: Open, Open Setup, Open in Incognito, Pin, Copy username
 - The cached list shows instantly and refreshes in the background. The ⟳ button forces a refresh.
-- Orgs whose session is not `Connected` are hidden and listed under "N orgs hidden" at the bottom.
+- Every org authorized in sf CLI is listed. An org whose session expired shows **Log in again** when you open it.
 
 ## Prerequisites
 
@@ -91,6 +99,7 @@ node host/test-host.js ping                      # host starts and finds sf
 node host/test-host.js selftest                  # framing (split/merged chunks) + input validation, no sf calls
 node host/test-host.js list                      # runs sf org list --skip-connection-status (a few seconds)
 node host/test-host.js open myorg                # gets a login URL (printed as <hidden>, never shown)
+node host/test-host.js login https://test.salesforce.com mysandbox   # opens the login page, waits for the result
 node host/test-host.js open myorg /lightning/setup/SetupOneHome/home
 node host/test-host.js ping --wrapper            # same, but through host.bat / host.sh like the browser
 ```
@@ -110,8 +119,15 @@ printf '\x11\x00\x00\x00{"action":"ping"}' | node host/host.js | tail -c +5; ech
 | Request | Response |
 |---|---|
 | `{"action":"ping"}` | `{"ok":true,"version","sfPath"}` |
-| `{"action":"list"}` | `{"ok":true,"orgs":[{alias,username,instanceUrl,isSandbox,isScratch,isDefault}],"skipped":[{alias,username,status}]}` |
+| `{"action":"list"}` | `{"ok":true,"orgs":[{alias,username,instanceUrl,isSandbox,isScratch,isDefault}]}` |
 | `{"action":"open","org":"myorg","path":"/lightning/setup/SetupOneHome/home"}` | `{"ok":true,"url":"https://…frontdoor…"}` |
+| `{"action":"login","alias":"myorg","instanceUrl":"https://login.salesforce.com"}` | `{"ok":true}` (login runs in the background) |
+| `{"action":"loginStatus"}` | `{"ok":true,"login":null\|{state:"pending"\|"ok"\|"failed",alias,username,error}}` (a finished result is reported once) |
+| `{"action":"cancelLogin"}` | `{"ok":true}` |
+
+The browser stops the host soon after it answers, but a web login waits for you, so `login` starts a detached
+copy of `host.js` (`--login-runner`) that runs `sf org login web --browser=chrome --json` and writes only the
+outcome (state, alias, username or error message, never tokens) to `host/login-status.json`.
 
 On failure: `{"ok":false,"code":"SESSION_EXPIRED"|"NOT_AUTHORIZED"|"SF_NOT_FOUND"|"ORG_UNREACHABLE"|"TIMEOUT"|"BAD_INPUT"|"SF_ERROR","error":"readable message"}`.
 An optional `id` in a request is echoed back.
@@ -120,7 +136,9 @@ An optional `id` in a request is echoed back.
 
 - **Only your extension can start the host.** The browser enforces `allowed_origins` = `chrome-extension://<your ID>/`.
 - **Input allow-lists.** `org` must match `^[\w.@+-]+$` and `path` must match `^\/[\w\-\/.?=&%]*$`
-  (and not start with `//`). Anything else is rejected before sf runs.
+  (and not start with `//`). For a login, `instanceUrl` must be a bare `https://…salesforce.com` / `force.com`
+  origin and the alias may use letters, digits, inner spaces and `. _ - @ +` (never a leading `-`); both are
+  passed as `--flag=value`. Anything else is rejected before sf runs.
 - **No shell strings.** `sf` runs with `execFile` and an argument array. On Windows, Node can't
   `execFile` a `.cmd` directly ([CVE-2024-27980](https://nodejs.org/en/blog/vulnerability/april-2024-security-releases-2)),
   so the host runs `cmd.exe /d /s /c` itself, quoting each argument and caret-escaping `cmd` metacharacters twice
@@ -152,8 +170,7 @@ the absolute path of `sf` in the wrapper, so the browser's PATH doesn't matter.
 
 **"Org session expired, run: sf org login web -a &lt;alias&gt;"**
 The refresh token is no longer valid (password reset, sandbox refresh, token revoked, or session policy). The
-popup shows the exact command with **Copy command**. Run it, then click ⟳. Orgs in this state are also listed
-under "N orgs hidden (not connected)".
+popup shows **Log in again**, which opens the login page for that org with the same alias.
 
 **Opening a second org logs the first one out**
 Salesforce session cookies are per domain. Two users on the same My Domain, for example two users in one
@@ -171,6 +188,6 @@ a button that opens that page.
 The host runs `sf org list --skip-connection-status`, which reads local auth files only (about 3 s). A plain
 `sf org list` contacts every org, and each deleted, locked or expired org can take 10 s or more to fail, which
 used to hit the 30 s timeout. Because the list no longer checks connections, an org with an expired session
-still appears; opening it shows the `sf org login web` command to fix it. The popup shows the cached list
+still appears; opening it offers **Log in again**. The popup shows the cached list
 meanwhile, and the refresh keeps running in the service worker if you close the popup. You can remove orgs you
 no longer use with `sf org logout -o <alias>`.

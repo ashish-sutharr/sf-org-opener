@@ -4,7 +4,7 @@
 
 const SETUP_PATH = '/lightning/setup/SetupOneHome/home';
 const INSTANCE_URL_RE = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.(salesforce\.com|force\.com|cloudforce\.com|salesforce\.mil)$/i;
-const ALIAS_RE = /^[\w.@+-]([\w.@+ -]{0,78}[\w.@+-])?$/;
+const ALIAS_RE = /^[\w.@+]([\w.@+ -]{0,78}[\w.@+-])?$/;
 const LOGIN_POLL_MS = 2000;
 const $ = (id) => document.getElementById(id);
 
@@ -151,7 +151,7 @@ async function submitAddForm(e) {
     }
   }
   if (alias && !ALIAS_RE.test(alias)) {
-    showFormError('Alias may use letters, numbers, spaces and . _ - @ + (up to 80 characters).');
+    showFormError('Alias may use letters, numbers, spaces and . _ - @ + (up to 80 characters, not starting with -).');
     $('add-alias').focus();
     return;
   }
@@ -237,7 +237,14 @@ async function toggleFavorite(org) {
 
 async function send(message) {
   try {
-    return (await chrome.runtime.sendMessage(message)) || { ok: false, error: 'No response from extension.' };
+    // No answer usually means the background script is older than this popup
+    // (files changed on disk, extension not reloaded yet).
+    return (
+      (await chrome.runtime.sendMessage(message)) || {
+        ok: false,
+        error: 'The extension background is out of date. Reload SF Org Opener in chrome://extensions and try again.',
+      }
+    );
   } catch (e) {
     return { ok: false, error: e.message };
   }
