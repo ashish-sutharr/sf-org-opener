@@ -38,7 +38,7 @@ function refreshOrgs() {
       .then(async (res) => {
         if (res.ok) {
           await chrome.storage.local.set({
-            [CACHE_KEY]: { orgs: res.orgs, skipped: res.skipped || [], updatedAt: Date.now() },
+            [CACHE_KEY]: { orgs: res.orgs, updatedAt: Date.now() },
           });
         }
         return res;
@@ -91,6 +91,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   let work;
   if (msg.type === 'refresh') work = refreshOrgs();
   else if (msg.type === 'open') work = openOrg(msg);
+  else if (msg.type === 'login') work = callHost({ action: 'login', alias: msg.alias, instanceUrl: msg.instanceUrl });
+  else if (msg.type === 'loginStatus') work = callHost({ action: 'loginStatus' });
+  else if (msg.type === 'cancelLogin') work = callHost({ action: 'cancelLogin' });
   else return false;
 
   work.then(sendResponse, (e) => sendResponse({ ok: false, error: String((e && e.message) || e) }));

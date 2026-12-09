@@ -9,12 +9,19 @@
  *
  * Actions:
  *   { action: "ping" }                         -> { ok, version, sfPath }
- *   { action: "list" }                         -> { ok, orgs: [...], skipped: [...] }
+ *   { action: "list" }                         -> { ok, orgs: [...] }
  *   { action: "open", org, path? }             -> { ok, url }
+ *   { action: "login", alias?, instanceUrl }   -> { ok }  (starts sf org login web in the background)
+ *   { action: "loginStatus" }                  -> { ok, login: null | { state, alias, username?, error? } }
+ *   { action: "cancelLogin" }                  -> { ok }
  * An optional "id" in a request is echoed back in its response.
+ *
+ * The browser kills the host soon after it answers, but a web login waits for
+ * the user, so "login" starts a detached copy of this script
+ * ("--login-runner") that runs sf and records the outcome in login-status.json.
  */
 
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -25,7 +32,11 @@ const LOG_FILE = path.join(__dirname, 'host.log');
 const MAX_LOG_BYTES = 1024 * 1024;
 const MAX_INPUT_BYTES = 64 * 1024; // requests are tiny; anything bigger is bogus
 const TIMEOUT_MS = 30 * 1000;
+const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
+const LOGIN_STATE_FILE = path.join(__dirname, 'login-status.json');
 const ORG_RE = /^[\w.@+-]+$/;
+const ALIAS_RE = /^[\w.@+-]([\w.@+ -]{0,78}[\w.@+-])?$/; // spaces only inside, like "keith sandbox"
+const INSTANCE_URL_RE = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.(salesforce\.com|force\.com|cloudforce\.com|salesforce\.mil)$/i;
 const PATH_RE = /^\/[\w\-\/.?=&%]*$/;
 const ORG_GROUPS = ['nonScratchOrgs', 'sandboxes', 'scratchOrgs', 'devHubs', 'other'];
 
@@ -59,9 +70,13 @@ function send(message) {
   process.stdout.write(Buffer.concat([header, body]));
 }
 
-process.stdout.on('error', () => process.exit(0)); // browser went away
+function startHost() {
+  process.stdout.on('error', () => process.exit(0)); // browser went away
+  process.stdin.on('data', onData);
+  log(`host started (node ${process.version}, origin ${process.argv[2] || 'n/a'})`);
+}
 
-process.stdin.on('data', (chunk) => {
+function onData(chunk) {
   inputBuffer = Buffer.concat([inputBuffer, chunk]);
   // A chunk may hold part of a message, exactly one, or several.
   while (inputBuffer.length >= 4) {
@@ -76,7 +91,7 @@ process.stdin.on('data', (chunk) => {
     inputBuffer = inputBuffer.subarray(4 + length);
     onRawMessage(body);
   }
-});
+}
 
 // When the browser closes stdin, Node exits by itself once any running sf
 // call has finished and stdout has drained.
@@ -112,6 +127,14 @@ async function handle(request) {
       return listOrgs();
     case 'open':
       return openOrg(request.org, request.path);
+    case 'login':
+      return startLogin(request.alias, request.instanceUrl);
+    case 'loginStatus':
+      return loginStatus();
+    case 'cancelLogin':
+      stopPendingLogin();
+      removeLoginState();
+      return { ok: true };
     default:
       return { ok: false, error: `Unknown action: ${String(request.action).slice(0, 40)}` };
   }
@@ -119,32 +142,22 @@ async function handle(request) {
 
 async function listOrgs() {
   const started = Date.now();
-  const res = await runSf(['org', 'list', '--json']);
+  // --skip-connection-status keeps this local: without it sf contacts every
+  // org, and each dead or expired one can take many seconds to time out.
+  // Orgs whose session has expired are reported when the user opens them.
+  const res = await runSf(['org', 'list', '--skip-connection-status', '--json']);
   if (res.error) {
     log(`list failed: ${res.error}`);
     return { ok: false, code: res.code, error: res.error };
   }
 
+  // Every authorized org is listed; a dead or expired one reports why when opened.
   const byUsername = new Map();
-  const skipped = [];
   for (const group of ORG_GROUPS) {
     for (const org of (res.result && res.result[group]) || []) {
       if (!org || !org.username) continue;
       const isScratch = Boolean(org.isScratch) || group === 'scratchOrgs';
-      const connected = isScratch
-        ? !org.isExpired && (!org.status || org.status === 'Active')
-        : org.connectedStatus === 'Connected';
       const existing = byUsername.get(org.username);
-      if (!connected) {
-        if (!existing && !skipped.some((s) => s.username === org.username)) {
-          skipped.push({
-            alias: org.alias || '',
-            username: org.username,
-            status: org.connectedStatus || org.status || 'Unknown',
-          });
-        }
-        continue;
-      }
       const entry = {
         alias: org.alias || '',
         username: org.username,
@@ -168,9 +181,8 @@ async function listOrgs() {
   const orgs = [...byUsername.values()].sort((a, b) =>
     (a.alias || a.username).localeCompare(b.alias || b.username, undefined, { sensitivity: 'base' })
   );
-  const skippedOrgs = skipped.filter((s) => !byUsername.has(s.username));
-  log(`list ok: ${orgs.length} orgs, ${skippedOrgs.length} skipped, ${Date.now() - started}ms`);
-  return { ok: true, orgs, skipped: skippedOrgs };
+  log(`list ok: ${orgs.length} orgs, ${Date.now() - started}ms`);
+  return { ok: true, orgs };
 }
 
 async function openOrg(org, urlPath) {
@@ -201,6 +213,124 @@ async function openOrg(org, urlPath) {
   }
   log(`open ${org}${urlPath ? ' path=' + urlPath : ''} ok, ${Date.now() - started}ms`); // never log the URL
   return { ok: true, url };
+}
+
+// ---------------------------------------------------------------- adding an org
+
+function startLogin(alias, instanceUrl) {
+  alias = typeof alias === 'string' ? alias.trim() : '';
+  if (alias && !ALIAS_RE.test(alias)) {
+    return { ok: false, code: 'BAD_INPUT', error: 'Alias may use letters, numbers, spaces and . _ - @ + (up to 80 characters).' };
+  }
+  instanceUrl = typeof instanceUrl === 'string' ? instanceUrl.trim().replace(/\/+$/, '') : '';
+  if (!INSTANCE_URL_RE.test(instanceUrl)) {
+    return { ok: false, code: 'BAD_INPUT', error: 'Login URL must look like https://mydomain.my.salesforce.com' };
+  }
+  if (!findSf()) return { ok: false, code: 'SF_NOT_FOUND', error: SF_NOT_FOUND };
+
+  stopPendingLogin(); // sf listens on one fixed port, so only one login can wait at a time
+  const runner = spawn(process.execPath, [__filename, '--login-runner', JSON.stringify({ alias, instanceUrl })], {
+    detached: true, // outlives this host, which the browser kills once it has answered
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  runner.on('error', (err) => log(`login runner failed to start: ${err.message}`));
+  runner.unref();
+  writeLoginState({ state: 'pending', pid: runner.pid, alias, startedAt: Date.now() });
+  log(`login started${alias ? ' alias=' + alias : ''} (runner ${runner.pid})`);
+  return { ok: true };
+}
+
+async function runLoginRunner(jobJson) {
+  let job;
+  try {
+    job = JSON.parse(jobJson);
+  } catch (_) {
+    return;
+  }
+  // Re-check: the runner may be started by hand.
+  if (!INSTANCE_URL_RE.test(job.instanceUrl || '') || (job.alias && !ALIAS_RE.test(job.alias))) return;
+
+  const args = ['org', 'login', 'web', '--instance-url', job.instanceUrl, '--browser', 'chrome', '--json'];
+  if (job.alias) args.push('--alias', job.alias);
+  const res = await runSf(args, job.alias, {
+    timeoutMs: LOGIN_TIMEOUT_MS,
+    timeoutError: `Login was not finished within ${LOGIN_TIMEOUT_MS / 60000} minutes.`,
+  });
+
+  const current = readLoginState();
+  if (current && current.pid !== process.pid) return; // replaced by a newer login
+  if (res.error) {
+    log(`login failed: ${res.error}`);
+    writeLoginState({ state: 'failed', alias: job.alias, error: res.error });
+  } else {
+    const username = (res.result && res.result.username) || '';
+    log(`login ok: ${username}`);
+    writeLoginState({ state: 'ok', alias: job.alias, username });
+  }
+}
+
+function loginStatus() {
+  let s = readLoginState();
+  if (!s) return { ok: true, login: null };
+  if (s.state === 'pending') {
+    if (isAlive(s.pid) && Date.now() - s.startedAt < LOGIN_TIMEOUT_MS + 60 * 1000) {
+      return { ok: true, login: { state: 'pending', alias: s.alias } };
+    }
+    s = readLoginState(); // the runner may have written its result just now
+    if (!s || s.state === 'pending') {
+      s = { state: 'failed', alias: s && s.alias, error: 'The login stopped before it finished. Try again.' };
+    }
+  }
+  removeLoginState(); // a finished login is reported once
+  return { ok: true, login: { state: s.state, alias: s.alias || '', username: s.username || '', error: s.error || '' } };
+}
+
+function stopPendingLogin() {
+  const s = readLoginState();
+  if (!s || s.state !== 'pending' || !isAlive(s.pid)) return;
+  if (Date.now() - s.startedAt > LOGIN_TIMEOUT_MS + 60 * 1000) return; // pid may belong to something else now
+  log(`stopping pending login (runner ${s.pid})`);
+  try {
+    if (IS_WIN) execFile('taskkill', ['/pid', String(s.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    else process.kill(-s.pid, 'SIGTERM'); // detached runner leads its own process group
+  } catch (_) {
+    // already gone
+  }
+}
+
+function isAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+function readLoginState() {
+  try {
+    return JSON.parse(fs.readFileSync(LOGIN_STATE_FILE, 'utf8'));
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeLoginState(state) {
+  try {
+    fs.writeFileSync(LOGIN_STATE_FILE, JSON.stringify(state));
+  } catch (err) {
+    log(`could not write login state: ${err.message}`);
+  }
+}
+
+function removeLoginState() {
+  try {
+    fs.unlinkSync(LOGIN_STATE_FILE);
+  } catch (_) {
+    // not there
+  }
 }
 
 // ---------------------------------------------------------------- running sf
@@ -270,7 +400,7 @@ function cmdQuote(arg) {
  * Run sf with an argument array (no shell string building).
  * Resolves to { result } on success or { error, code } on failure; never rejects.
  */
-function runSf(args, org) {
+function runSf(args, org, { timeoutMs = TIMEOUT_MS, timeoutError } = {}) {
   return new Promise((resolve) => {
     const sf = findSf();
     if (!sf) return resolve({ code: 'SF_NOT_FOUND', error: SF_NOT_FOUND });
@@ -293,7 +423,10 @@ function runSf(args, org) {
     const child = execFile(file, argv, options, (err, stdout, stderr) => {
       clearTimeout(timer);
       if (timedOut) {
-        return resolve({ code: 'TIMEOUT', error: `sf did not answer within ${TIMEOUT_MS / 1000}s. Check your network and try again.` });
+        return resolve({
+          code: 'TIMEOUT',
+          error: timeoutError || `sf did not answer within ${timeoutMs / 1000}s. Check your network and try again.`,
+        });
       }
       if (err && err.code === 'ENOENT') return resolve({ code: 'SF_NOT_FOUND', error: SF_NOT_FOUND });
 
@@ -319,7 +452,7 @@ function runSf(args, org) {
       } else {
         child.kill('SIGKILL');
       }
-    }, TIMEOUT_MS);
+    }, timeoutMs);
   });
 }
 
@@ -351,6 +484,19 @@ function describeSfError(json, org) {
       error: `Org "${org}" is not authorized in sf CLI, run: sf org login web -a <alias>`,
     };
   }
+  if (/DomainNotFound|MyDomainResolver|ENOTFOUND/i.test(both)) {
+    return {
+      code: 'ORG_UNREACHABLE',
+      error: `Org "${org}" cannot be found (domain does not resolve). It may be deleted or refreshed; remove it with: sf org logout -o ${org || '<alias>'}`,
+    };
+  }
+  if (/HTTP response contains html content/i.test(message)) {
+    const status = (message.match(/HTTP status code:\s*(\d+)/i) || [])[1];
+    return {
+      code: 'ORG_UNREACHABLE',
+      error: `Org "${org}" did not respond normally${status ? ` (HTTP ${status})` : ''}. It may be locked, deleted or under maintenance.`,
+    };
+  }
   return { code: 'SF_ERROR', error: firstLine(message) || name || 'sf command failed' };
 }
 
@@ -358,4 +504,5 @@ function firstLine(text) {
   return redact(String(text).split(/\r?\n/).find((l) => l.trim()) || '').trim().slice(0, 300);
 }
 
-log(`host started (node ${process.version}, origin ${process.argv[2] || 'n/a'})`);
+if (process.argv[2] === '--login-runner') runLoginRunner(process.argv[3]);
+else startHost();

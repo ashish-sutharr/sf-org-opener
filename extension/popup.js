@@ -3,17 +3,21 @@
 // (stale-while-revalidate). Opening an org is delegated to background.js.
 
 const SETUP_PATH = '/lightning/setup/SetupOneHome/home';
+const INSTANCE_URL_RE = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.(salesforce\.com|force\.com|cloudforce\.com|salesforce\.mil)$/i;
+const ALIAS_RE = /^[\w.@+-]([\w.@+ -]{0,78}[\w.@+-])?$/;
+const LOGIN_POLL_MS = 2000;
 const $ = (id) => document.getElementById(id);
 
 const state = {
   orgs: [],
-  skipped: [],
   updatedAt: 0,
   favorites: [], // usernames, synced via chrome.storage.sync
   query: '',
   refreshing: false,
   rows: new Map(), // username -> { loading, error, action }
   menuOrg: null,
+  loginPoll: null,
+  aliasWarnedFor: '', // alias the user was already warned is in use
 };
 
 init();
@@ -29,11 +33,11 @@ async function init() {
   render();
   $('search').focus();
   refresh();
+  checkLogin();
 }
 
 function applyCache(cache) {
   state.orgs = cache.orgs || [];
-  state.skipped = cache.skipped || [];
   state.updatedAt = cache.updatedAt || 0;
 }
 
@@ -47,7 +51,7 @@ async function refresh() {
   const res = await send({ type: 'refresh' });
   state.refreshing = false;
   if (res.ok) {
-    applyCache({ orgs: res.orgs, skipped: res.skipped, updatedAt: Date.now() });
+    applyCache({ orgs: res.orgs, updatedAt: Date.now() });
   } else if (res.code === 'HOST_ERROR') {
     showBanner(res.error, 'Copy extension ID', () => copy(chrome.runtime.id));
   } else {
@@ -71,11 +75,16 @@ async function openOrg(org, { path, incognito } = {}) {
 
 function describeError(res, org) {
   if (res.code === 'SESSION_EXPIRED') {
-    const alias = org.alias || org.username;
-    const command = `sf org login web -a ${/\s/.test(alias) ? `"${alias}"` : alias} -r ${org.instanceUrl}`;
     return {
-      error: `Session expired. Run: ${command}`,
-      action: { label: 'Copy command', run: () => copy(command) },
+      error: 'Session expired.',
+      action: {
+        label: 'Log in again',
+        run: async () => {
+          setRow(org.username, { error: null, action: null });
+          const r = await startLogin(org.alias, org.instanceUrl);
+          if (!r.ok) setRow(org.username, { error: r.error, action: null });
+        },
+      },
     };
   }
   if (res.code === 'INCOGNITO_NOT_ALLOWED') {
@@ -88,6 +97,133 @@ function describeError(res, org) {
     };
   }
   return { error: res.error || 'Something went wrong.', action: null };
+}
+
+// ------------------------------------------------------------------ adding an org
+
+function normalizeInstanceUrl(raw) {
+  let text = raw.trim();
+  if (!text) return '';
+  if (!/^https?:\/\//i.test(text)) text = `https://${text}`;
+  let url;
+  try {
+    url = new URL(text);
+  } catch (_) {
+    return '';
+  }
+  // A Lightning address (x.lightning.force.com) logs in through its My Domain.
+  const host = url.hostname.toLowerCase().replace(/\.lightning\.force\.com$/, '.my.salesforce.com');
+  return `https://${host}`;
+}
+
+function toggleAddForm(open = $('add-form').hidden) {
+  const form = $('add-form');
+  form.hidden = !open;
+  $('add').setAttribute('aria-expanded', String(open));
+  $('add').classList.toggle('active', open);
+  if (open) {
+    $('add-error').hidden = true;
+    state.aliasWarnedFor = '';
+    $('add-alias').focus();
+  } else {
+    form.reset();
+    $('add-url-row').hidden = true;
+    $('search').focus();
+  }
+}
+
+function showFormError(text) {
+  $('add-error').textContent = text;
+  $('add-error').hidden = false;
+}
+
+async function submitAddForm(e) {
+  e.preventDefault();
+  const type = $('add-type').value;
+  const alias = $('add-alias').value.trim();
+  let instanceUrl = type;
+  if (type === 'custom') {
+    instanceUrl = normalizeInstanceUrl($('add-url').value);
+    if (!INSTANCE_URL_RE.test(instanceUrl)) {
+      showFormError('Enter your My Domain URL, for example https://mycompany.my.salesforce.com');
+      $('add-url').focus();
+      return;
+    }
+  }
+  if (alias && !ALIAS_RE.test(alias)) {
+    showFormError('Alias may use letters, numbers, spaces and . _ - @ + (up to 80 characters).');
+    $('add-alias').focus();
+    return;
+  }
+  const taken = alias && state.orgs.find((o) => o.alias.toLowerCase() === alias.toLowerCase());
+  if (taken && state.aliasWarnedFor !== alias) {
+    state.aliasWarnedFor = alias;
+    showFormError(`"${alias}" is already the alias of ${taken.username}. Click Log in again to move it to the new login, or pick another alias.`);
+    return;
+  }
+
+  $('add-submit').disabled = true;
+  const res = await startLogin(alias, instanceUrl);
+  $('add-submit').disabled = false;
+  if (!res.ok) {
+    showFormError(res.error || 'Could not start the login.');
+    return;
+  }
+  toggleAddForm(false);
+}
+
+/** Starts sf org login web through the host; it opens a Chrome tab with the login page. */
+async function startLogin(alias, instanceUrl) {
+  const res = await send({ type: 'login', alias: alias || '', instanceUrl });
+  if (res.ok) {
+    showNotice('info', `Opening the Salesforce login page${alias ? ` for ${alias}` : ''}…`);
+    clearTimeout(state.loginPoll);
+    state.loginPoll = setTimeout(checkLogin, LOGIN_POLL_MS);
+  }
+  return res;
+}
+
+async function checkLogin() {
+  clearTimeout(state.loginPoll);
+  const res = await send({ type: 'loginStatus' });
+  const login = res.ok && res.login;
+  if (!login) {
+    if ($('notice').dataset.kind === 'info') hideNotice();
+    return;
+  }
+  const name = login.alias || login.username || 'the org';
+  if (login.state === 'pending') {
+    showNotice('info', `Waiting for you to log in${login.alias ? ` to ${login.alias}` : ''} in the Chrome tab…`, 'Cancel', cancelLogin);
+    state.loginPoll = setTimeout(checkLogin, LOGIN_POLL_MS);
+  } else if (login.state === 'ok') {
+    showNotice('success', `Connected ${name}.`);
+    state.rows.clear(); // drop "session expired" errors from before the login
+    refresh();
+  } else {
+    showNotice('error', `Login${login.alias ? ` for ${login.alias}` : ''} failed: ${login.error}`);
+  }
+}
+
+async function cancelLogin() {
+  clearTimeout(state.loginPoll);
+  await send({ type: 'cancelLogin' });
+  hideNotice();
+}
+
+function showNotice(kind, text, actionLabel, action) {
+  const notice = $('notice');
+  notice.hidden = false;
+  notice.dataset.kind = kind;
+  $('notice-text').textContent = text;
+  const btn = $('notice-action');
+  btn.hidden = !actionLabel;
+  btn.textContent = actionLabel || '';
+  btn.onclick = action || null;
+}
+
+function hideNotice() {
+  $('notice').hidden = true;
+  delete $('notice').dataset.kind;
 }
 
 async function toggleFavorite(org) {
@@ -159,6 +295,8 @@ function render() {
       const pinLabel = favorites.has(org.username) ? 'Unpin' : 'Pin to top';
       li.querySelector('.pin').title = pinLabel;
       li.querySelector('.pin').setAttribute('aria-label', pinLabel);
+      li.querySelector('.logo').classList.add(type.cls);
+      li.querySelector('.logo').title = type.label;
       const badge = li.querySelector('.badge');
       badge.textContent = type.label;
       badge.classList.add(type.cls);
@@ -185,7 +323,7 @@ function render() {
     if (state.query) empty.textContent = `No orgs match "${state.query}".`;
     else if (state.refreshing) empty.textContent = 'Loading orgs from sf CLI…';
     else if (!$('banner').hidden) empty.textContent = '';
-    else empty.textContent = 'No connected orgs. Authorize one with: sf org login web -a myorg';
+    else empty.textContent = 'No orgs yet. Click + to add one.';
   }
 
   // Header status + refresh button
@@ -196,19 +334,6 @@ function render() {
       : '';
   $('status').textContent = status;
   $('refresh').classList.toggle('spinning', state.refreshing);
-
-  // Orgs hidden because they are not connected
-  const skipped = $('skipped');
-  skipped.hidden = state.skipped.length === 0;
-  $('skipped-summary').textContent = `${state.skipped.length} org${state.skipped.length === 1 ? '' : 's'} hidden (not connected)`;
-  $('skipped-list').replaceChildren(
-    ...state.skipped.map((s) => {
-      const li = document.createElement('li');
-      li.textContent = `${s.alias || s.username}: ${s.status}`;
-      li.title = s.username;
-      return li;
-    })
-  );
 }
 
 function timeAgo(ts) {
@@ -285,6 +410,19 @@ function bindEvents() {
   });
 
   $('refresh').addEventListener('click', refresh);
+  $('add').addEventListener('click', () => toggleAddForm());
+  $('add-cancel').addEventListener('click', () => toggleAddForm(false));
+  $('add-form').addEventListener('submit', submitAddForm);
+  $('add-type').addEventListener('change', (e) => {
+    $('add-url-row').hidden = e.target.value !== 'custom';
+    if (e.target.value === 'custom') $('add-url').focus();
+  });
+  $('add-form').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      toggleAddForm(false);
+    }
+  });
 
   $('list').addEventListener('click', (e) => {
     const org = orgFromElement(e.target);

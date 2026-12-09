@@ -89,7 +89,7 @@ Uninstall: `./install/uninstall.sh`
 ```bash
 node host/test-host.js ping                      # host starts and finds sf
 node host/test-host.js selftest                  # framing (split/merged chunks) + input validation, no sf calls
-node host/test-host.js list                      # runs sf org list (may take 5-20 s: it checks every org)
+node host/test-host.js list                      # runs sf org list --skip-connection-status (a few seconds)
 node host/test-host.js open myorg                # gets a login URL (printed as <hidden>, never shown)
 node host/test-host.js open myorg /lightning/setup/SetupOneHome/home
 node host/test-host.js ping --wrapper            # same, but through host.bat / host.sh like the browser
@@ -113,7 +113,7 @@ printf '\x11\x00\x00\x00{"action":"ping"}' | node host/host.js | tail -c +5; ech
 | `{"action":"list"}` | `{"ok":true,"orgs":[{alias,username,instanceUrl,isSandbox,isScratch,isDefault}],"skipped":[{alias,username,status}]}` |
 | `{"action":"open","org":"myorg","path":"/lightning/setup/SetupOneHome/home"}` | `{"ok":true,"url":"https://…frontdoor…"}` |
 
-On failure: `{"ok":false,"code":"SESSION_EXPIRED"|"NOT_AUTHORIZED"|"SF_NOT_FOUND"|"TIMEOUT"|"BAD_INPUT"|"SF_ERROR","error":"readable message"}`.
+On failure: `{"ok":false,"code":"SESSION_EXPIRED"|"NOT_AUTHORIZED"|"SF_NOT_FOUND"|"ORG_UNREACHABLE"|"TIMEOUT"|"BAD_INPUT"|"SF_ERROR","error":"readable message"}`.
 An optional `id` in a request is echoed back.
 
 ## Security
@@ -168,6 +168,9 @@ Go to `chrome://extensions` → SF Org Opener → **Details** → turn on **Allo
 a button that opens that page.
 
 **The list is slow to refresh**
-`sf org list` checks the connection to every authorized org, which can take 5–20 s. The popup shows the cached
-list meanwhile, and the refresh keeps running in the service worker if you close the popup. You can remove
-orgs you no longer use with `sf org logout -o <alias>`.
+The host runs `sf org list --skip-connection-status`, which reads local auth files only (about 3 s). A plain
+`sf org list` contacts every org, and each deleted, locked or expired org can take 10 s or more to fail, which
+used to hit the 30 s timeout. Because the list no longer checks connections, an org with an expired session
+still appears; opening it shows the `sf org login web` command to fix it. The popup shows the cached list
+meanwhile, and the refresh keeps running in the service worker if you close the popup. You can remove orgs you
+no longer use with `sf org logout -o <alias>`.
