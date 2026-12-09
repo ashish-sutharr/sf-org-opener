@@ -1,4 +1,4 @@
-// SF Org Opener - service worker.
+// OrgLaunch - service worker.
 // Talks to the native host so work finishes even if the popup closes early.
 // The login URL returned by the host is opened and then dropped: never stored or logged.
 

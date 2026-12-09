@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Removes the SF Org Opener native messaging host on macOS and Linux.
+# Removes the OrgLaunch native messaging host on macOS and Linux.
 set -euo pipefail
 
 HOST_NAME="com.sf.orgopener"
@@ -29,4 +29,4 @@ for dir in "${BROWSER_DIRS[@]}"; do
 done
 rm -f "$HOST_DIR/host.sh"
 
-echo "SF Org Opener native host uninstalled. Remove the extension itself from chrome://extensions."
+echo "OrgLaunch native host uninstalled. Remove the extension itself from chrome://extensions."

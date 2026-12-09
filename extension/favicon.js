@@ -1,4 +1,4 @@
-// SF Org Opener - content script.
+// OrgLaunch - content script.
 // Recolors the tab icon of Salesforce pages by org type, with the same colors
 // as the popup: Production red, Sandbox orange, Dev Ed purple, Scratch green.
 // It only changes the <link rel="icon"> in the page head; it reads nothing else.
@@ -26,14 +26,14 @@
 
   const type = orgType(location.hostname);
   const color = COLORS[type];
-  // Visible in DevTools (<html data-sf-org-opener="prod">): shows the script ran.
-  document.documentElement.dataset.sfOrgOpener = type;
+  // Visible in DevTools (<html data-orglaunch="prod">): shows the script ran.
+  document.documentElement.dataset.orglaunch = type;
   const svg =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">' +
     `<path fill="${color}" d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A6 6 0 0 0 6 20h13a5 5 0 0 0 .35-9.96z"/>` +
     '</svg>';
   const href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
-  const MARK = 'sfOrgOpener';
+  const MARK = 'orglaunch';
 
   function apply() {
     const head = document.head;
@@ -42,7 +42,7 @@
     for (const link of head.querySelectorAll('link[rel~="icon"]')) {
       if (!link.dataset[MARK]) link.remove();
     }
-    let ours = head.querySelector(`link[data-sf-org-opener]`);
+    let ours = head.querySelector(`link[data-orglaunch]`);
     if (!ours) {
       ours = document.createElement('link');
       ours.rel = 'icon';

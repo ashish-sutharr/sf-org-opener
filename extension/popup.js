@@ -1,4 +1,4 @@
-// SF Org Opener - popup.
+// OrgLaunch - popup.
 // Shows the cached org list immediately, then refreshes it in the background
 // (stale-while-revalidate). Opening an org is delegated to background.js.
 
@@ -89,7 +89,7 @@ function describeError(res, org) {
   }
   if (res.code === 'INCOGNITO_NOT_ALLOWED') {
     return {
-      error: `${res.error} Go to chrome://extensions → SF Org Opener → Details → "Allow in Incognito".`,
+      error: `${res.error} Go to chrome://extensions → OrgLaunch → Details → "Allow in Incognito".`,
       action: {
         label: 'Open extension settings',
         run: () => chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` }),
@@ -242,7 +242,7 @@ async function send(message) {
     return (
       (await chrome.runtime.sendMessage(message)) || {
         ok: false,
-        error: 'The extension background is out of date. Reload SF Org Opener in chrome://extensions and try again.',
+        error: 'The extension background is out of date. Reload OrgLaunch in chrome://extensions and try again.',
       }
     );
   } catch (e) {

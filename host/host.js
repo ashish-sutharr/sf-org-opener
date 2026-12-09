@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * SF Org Opener - Chrome Native Messaging host.
+ * OrgLaunch - Chrome Native Messaging host.
  *
  * Protocol: every message (both directions) is a 4-byte little-endian length
  * followed by that many bytes of UTF-8 JSON. stdout is reserved for protocol

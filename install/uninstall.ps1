@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Removes the SF Org Opener native messaging host registration (current user).
+  Removes the OrgLaunch native messaging host registration (current user).
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File install\uninstall.ps1
@@ -26,4 +26,4 @@ foreach ($file in @("$HostName.json", 'host.bat')) {
   }
 }
 
-Write-Host 'SF Org Opener native host uninstalled. Remove the extension itself from chrome://extensions.' -ForegroundColor Green
+Write-Host 'OrgLaunch native host uninstalled. Remove the extension itself from chrome://extensions.' -ForegroundColor Green

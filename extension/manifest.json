@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "SF Org Opener",
+  "name": "OrgLaunch",
   "version": "1.1.0",
   "description": "Open your Salesforce CLI-authorized orgs in one click, already logged in.",
   "minimum_chrome_version": "111",
@@ -28,7 +28,7 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "SF Org Opener",
+    "default_title": "OrgLaunch",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",

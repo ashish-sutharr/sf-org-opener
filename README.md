@@ -1,4 +1,4 @@
-# SF Org Opener
+# OrgLaunch
 
 A Chrome / Edge extension that lists your Salesforce CLI-authorized orgs and opens any of them in a new
 tab, already logged in. It does not ask for a username or password.
@@ -116,6 +116,10 @@ printf '\x11\x00\x00\x00{"action":"ping"}' | node host/host.js | tail -c +5; ech
 
 ## Host protocol
 
+The project was first called *SF Org Opener*. The native host keeps its original name `com.sf.orgopener` (and
+the wrapper's `SF_ORG_OPENER_SF` variable), so existing installs keep working and re-running the installer
+updates the same registration instead of leaving an old one behind.
+
 | Request | Response |
 |---|---|
 | `{"action":"ping"}` | `{"ok":true,"version","sfPath"}` |
@@ -181,7 +185,7 @@ org, or orgs that share a login domain, overwrite each other in one Chrome profi
   profile. The ID stays the same for the same folder within one browser, so one install covers all profiles.
 
 **"Open in Incognito" says incognito is off**
-Go to `chrome://extensions` → SF Org Opener → **Details** → turn on **Allow in Incognito**. The error message has
+Go to `chrome://extensions` → OrgLaunch → **Details** → turn on **Allow in Incognito**. The error message has
 a button that opens that page.
 
 **The list is slow to refresh**
